@@ -69,5 +69,591 @@ GFW在拥有了这些IP包之后，要做一个艰难的决定，那就是到底
 
 * ![图片](https://user-images.githubusercontent.com/79394963/176207252-d9cf9dc3-68c9-49fd-b804-fc67a82e32c3.png)
 
+像HTTP这样的协议会有非常明显的特征供检测，所以第一步就没什么好说的了。当GFW发现了包是HTTP的包之后就会按照HTTP的协议规则拆包。这个拆包过程是GFW按照它对于协议的理解来做的。比如说，从HTTP的GET请求中取得请求的URL。然后GFW拿到这个请求的URL去与关键字做匹配，比如查找Twitter是否在请求的URL中。为什么有拆包这个过程？首先，拆包之后可以更精确的打击，防止误杀。另外可能预先做拆包，比全文匹配更节省资源。其次，GFW还是先去理解协议，然后才做关键字匹配的。关键字匹配应该就是使用了一些高效的正则表达式算法，没有什么可以讨论的。
+
+HTTP代理和SOCKS代理，这两种明文的代理都可以被GFW识别。之前笔者认为GFW可以在识别到HTTP代理和SOCKS代理之后，再拆解其内部的HTTP协议的正文。也就是做两次拆包。但是分析发现，HTTP代理的关键字列表和HTTP的关键字列表是不一样的，所以笔者现在认为HTTP代理协议和SOCKS代理协议是当作单独的协议来处理的，并不是拆出载荷的HTTP请求再进行分析的。
+
+目前已知的GFW会做的协议分析如下：
+
+NS 查询
+GFW可以分析53端口的UDP协议的DNS查询。如果查询的域名匹配关键字则会被DNS劫持。可以肯定的是，这个匹配过程使用的是类似正则的机制，而不仅仅是一个黑名单，因为子域名实在太多了。证据是：2012年11月9日下午3点半开始，防火长城对Google的泛域名 .google.com 进行了大面积的污染，所有以 google.com 结尾的域名均遭到污染而解析错误不能正常访问，其中甚至包括不存在的域名。
+
+目前为止53端口之外的查询也没有被劫持。但是TCP的DNS查询已经可以被TCP RST切断了，表明了GFW具有这样的能力，只是不屑于大规模部署。而且TCP查询的关键字比UDP劫持的域名要少的多。
+
+HTTP 请求
+GFW可以识别出HTTP协议，并且检查GET的URL与HOST。如果匹配了关键字则会触发TCP RST阻断。
+
+HTTP 响应
+GFW除了会分析上行的HTTP GET请求，对于HTTP返回的内容也会做全文关键字检查。这种检查与对请求的关键字检查不是由同一设备完成的，而且对GFW的资源消耗也更大。
+
+HTTP代理协议
+SOCKS4/5代理协议
+略
+
+SMTP 协议
+因为有很多翻墙软件都是以邮件索取下载地址的方式发布的，所以GFW有针对性的封锁了SMTP协议，阻止这样的邮件往来。
+
+封锁有三种表现方式，简单概要的说就是看邮件是不是发往上了黑名单的邮件地址的，如果发现了就立马用TCP RST包切断连接。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176208295-49d43b6d-3a43-42fc-a876-348c118525d4.png)
+看似普通的三个包其实暗藏玄机。首先，目标地址是1.2.3.4，这显然是我胡写的一个地址，而且TTL设置为9。所以这个包发出去就没有打算让最终的目标机器接到，而只是发给GFW看的。这个TTL值要大于你的机器到GFW的跳数，一般11是一个保险的值。
+然后要触发GFW的响应，有以下几个缺一不可的条件:
+
+目标端口是25，我尝试了其他几个端口没有发现触发响应。
+
+第二个包虽然内容是空的，但是必须存在。而且必须是ACK。内容也可以不为空，GFW似乎不care内容是什么，只要有这个包就可以。
+
+第三个包的seq必须为1，哪怕第二包有内容了，这个包的seq也必须为1。而且MAIL FROM: \r\n这个格式必须对，不能替换成FROM MAIL啥的。还有一个条件就是邮件地址必须上了黑名单。这里举的例子是一个翻墙软件的索取地址，所以上了黑名单。
+
+观测到的响应是GFW发一个TCP RST包。而且每次都是一个，从来不多发。如果少了中间那个空的ACK，则是连做两次探测触发一个TCP RST。貌似GFW把两次探测认为是一个连接了。
+
+2. 发现收件人在黑名单中，立即重置TCP链接
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176208459-b008cc81-5692-47a0-862e-53b64288e3e6.png)
+这与上面的MAIL FROM的例子基本上是一样的。不同之处只有一点就是有的时候可以看到两个TCP RST的回包。
+3. 发现收件人在黑名单中，发回用户不存在的错误消息
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176208611-74febaa6-27d1-438c-9aef-ddd7d21e1f6b.png)
+得到的错误消息是 “551 User not local; please try \r\n”。有的时候还会伴随有数个连续的TCP RST。同样因为包根本没有到对方的服务器，而且这个服务器压根就不存在，所以这个用户不存在的错误消息只能是GFW做出的响应。
+
+触发的条件是
+
+* 目标端口必须是25
+* 第二个包的第一个命令必须是EHLO或者HELO，内容没有关系
+* 第二个包的第二个命令必须是RCPT TO，而且邮件地址要在黑名单中。
+* \r\n没有关系，\n也是可以触发的
+这次触发的条件是一个合法的SMTP请求过程。而之前的触发过程根本就不是合法的SMTP请求。而且另外一个特征是这样触发的TCP RST，会有三个重叠，ack递加的现象，与HTTP全文关键字的响应非常类似。我推测，两型的响应是两个不同的模块。单独对MAIL FROM和RCPT TO的封锁，与对HTTP关键字的封锁类似，属于看到就封型。而后一种更智能的，还会回答错误消息的是能够真正理解SMTP协议的模块，可能还用于做邮件全文内容的关键字检测。
+对翻墙流量的分析识别
+
+得到的错误消息是 “551 User not local; please try \r\n”。有的时候还会伴随有数个连续的TCP RST。同样因为包根本没有到对方的服务器，而且这个服务器压根就不存在，所以这个用户不存在的错误消息只能是GFW做出的响应。
+
+
+
+# 电驴(ed2k)协议
+GFW还会过滤电驴（ed2k）协议中的查询内容。因为ed2k还有一个混淆模式，会加密往来的数据包，GFW会切断所有使用混淆模式的ed2k连接，迫使客户端使用明文与服务器通讯。然后如果客户端发起了搜索请求，查找的关键字中包含敏感词的话就会被用TCP RST包切断连接。
+
+对翻墙流量的分析识别
+就容易出问题。我目前没有在GFW是如何封翻墙工具上有太多研究，只能是道听途说了。
+
+# 应对
+GFW的应对措施是三步中最明显的，因为它最直接。GFW的重建过程和协议分析的过程需要耐心的试探才能大概推测出GFW是怎么实现的。但是GFW的应对手段我们每天都可以见到，比如连接重置。GFW的应对目前可以感受到的只有一个目的就是阻断。但是从广义上来说，应对方式应该不限于阻断。比如说记录下日志，然后做统计分析，秋后算账什么的也可以算是一种应对。就阻断方式而言，其实并不多，那么我们一个个来列举吧。
+
+# 封IP
+
+一般常见于人工检测之后的应对。还没有听说有什么方式可以直接使得GFW的机器检测直接封IP。一般常见的现象是GFW机器检测，然后用TCP RST重置来应对。过了一段时间才会被封IP，而且没有明显的时间规律。所以我的推测是，全局性的封IP应该是一种需要人工介入的。注意我强调了全局性的封IP，与之相对的是部分封IP，比如只对你访问那个IP封个3分钟，但是别人还是可以访问这样的。这是一种完全不同的封锁方式，虽然现象差不多，都是ping也ping不通。要观摩的话ping twitter.com就可以了，都封了好久了。
+
+其实现方式是把无效的路由黑洞加入到主干路由器的路由表中，然后让这些主干网上的路由器去帮GFW把到指定IP的包给丢弃掉。路由器的路由表是动态更新的，使用的协议是BGP协议。GFW只需要维护一个被封的IP列表，然后用BGP协议广播出去就好了。然后国内主干网上的路由器都好像变成了GFW的一份子那样，成为了帮凶。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176209324-938c089d-e3ed-4a32-9cc1-4ab6b9ed6108.png)
+
+如果我们使用traceroute去检查这种被全局封锁的IP就可以发现，IP包还没有到GFW所在的国际出口就已经被运营商的路由器给丢弃了。这就是BGP广播的作用了。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176209560-ef73c9b4-7043-47af-af0c-ccd5232e2f7b.png)
+
+# DNS劫持
+这也是一种常见的人工检测之后的应对。人工发现一个不和谐网站，然后就把这个网站的域名给加到劫持列表中。其原理是基于DNS与IP协议的弱点，DNS与IP这两个协议都不验证服务器的权威性，而且DNS客户端会盲目地相信第一个收到的答案。所以你去查询facebook.com的话，GFW只要在正确的答案被返回之前抢答了，然后伪装成你查询的DNS服务器向你发错误的答案就可以了
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176209706-00991d3a-d75f-49d6-a4ea-b7b064235c81.png)
+
+下图为GFW对域名telegram.org的劫持：
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176209862-9e46a877-f060-422f-92a1-9a7075f641d9.png)
+
+# TCP RST阻断
+TCP协议规定，只要看到RST包，连接立马被中断。从浏览器里来看就是连接已经被重置。我想对于这个错误大家都不陌生。据我个人观感，这种封锁方式是GFW目前的主要应对手段。大部分的RST是条件触发的，比如URL中包含某些关键字。还有一些网站，会被无条件RST。也就是针对特定的IP和端口，无论包的内容就会触发RST。比较著名的例子是https的wikipedia。GFW在TCP层的应对是利用了IPv4协议的弱点，也就是只要你在网络上，就假装成任何人发包。所以GFW可以很轻易地让你相信RST确实是Google发的，而让Google相信RST是你发的。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176210096-9bc4196f-cffa-44bc-a079-48fa0dc82b9a.png)
+
+# 封端口
+GFW除了自身主体是挂在骨干路由器旁路上的入侵检测设备，利用分光技术从这个骨干路由器抓包下来做入侵检测 (所谓 IDS)，除此之外这个路由器还会被用来封端口 (所谓 IPS)。GFW在检测到入侵之后可以不仅仅可以用TCP RST阻断当前这个连接，而且利用骨干路由器还可以对指定的IP或者端口进行从封端口到封IP，设置选择性丢包的各种封禁措施。可以理解为骨干路由器上具有了类似“iptables”的能力（网络层和传输层的实时拆包，匹配规则的能力）。这个iptables的能力在CISCO路由器上叫做ACL Based Forwarding (ABF)。而且规则的部署是全国同步的，一台路由器封了你的端口，全国的挂了GFW的骨干路由器都会封。一般这种封端口都是针对翻墙服务器的，如果检测到服务器是用SSH或者VPN等方式提供翻墙服务。GFW会在全国的出口骨干路由上部署这样的一条ACL规则，来封你这个服务器+端口的下行数据包。也就是如果包是从国外发向国内的，而且src（源ip）是被封的服务器ip，sport（源端口）是被封的端口，那么这个包就会被过滤掉。这样部署的规则的特点是，上行的数据包是可以被服务器收到的，而下行的数据包会被过滤掉。
+
+如果被封端口之后服务器采取更换端口的应对措施，很快会再次被封。而且多次尝试之后会被封IP。初步推断是，封端口不是GFW的自动应对行为，而是采取黑名单加人工过滤地方式实现的。一个推断的理由就是网友报道，封端口都是发生在白天工作时间。
+
+在进入了封端口阶段之后，还会有继发性的临时性封其他端口的现象，但是这些继发性的封锁具有明显的超时时间，触发了之后（触发条件不是非常明确）会立即被封锁，然后过了一段时间就自动解封。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176210260-e8981a44-9119-48b0-a184-399a3b2b6f85.png)
+
+# HTTPS间歇性丢包
+对于Github的HTTPS服务，GFW不愿意让其完全不能访问。所以采取的办法是对于Github的某些IP的443端口采取间歇性丢包的措施。其原理应该类似于封端口，是在骨干路由器上做的丢包动作。但是触发条件并不只是看IP和端口，加上了时间间隔这样一个条件。
+
+# 翻墙原理
+前面从原理上讲解了GFW的运作原理。翻墙的原理与之相对应，分为两大类。第一类是大家普遍的使用的绕道的方式。IP包经由第三方中转已加密的形式通过GFW的检查。这样的一种做法更像“翻”墙，是从墙外绕过去的。第二类是找出GFW检测过程的中一些BUG，利用这些BUG让GFW无法知道准确的会话内容从而放行。这种做法更像“穿”墙。曾经引起一时轰动的西厢计划第一季就是基于这种方式的实现。
+
+基于绕道法的翻墙方式无论是VPN还是代理，原理都是类似的。都是以国外有一个代理服务器为前提，然后你与代理服务器通信，代理服务器再与目标服务器通信。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176210555-2736f5e8-5c7a-42cd-bf4a-0fceb6902360.png)
+
+绕道法对于IP封锁来说，因为最终的IP包是由代理服务器在墙外发出的，所以国内骨干路由封IP并不会产生影响。对于TCP重置来说，因为TCP重置是以入侵检测为前提的，客户端与代理之间的加密通信规避了入侵检测，使得TCP重置不会被触发。
+
+但是对于反DNS污染来说，VPN和代理代理却有不同。基于VPN的翻墙方法，得到正确的DNS解析的结果需要设置一个国外的没有被污染的DNS服务器。然后发UDP请求去解析域名的时候，VPN会用绕道的方式让UDP请求不被劫持地通过GFW。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176210746-907db40c-8c4e-4348-b57a-6253fd873472.png)
+
+但是SOCKS代理和HTTP代理这些更上层的代理协议则可以选择不同的方式。因为代理与应用之间有更紧密的关系，应用程序比如浏览器可以把要访问的服务器的域名直接告诉本地的代理。然后SOCKS代理可以选择不在本地做解析，直接把请求发给墙外的代理服务器。在代理服务器去与目标服务器做连接的时候再在代理服务器上做DNS解析，从而避开了GFW的DNS劫持。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176210869-5d2ed23e-c8da-4c2b-a25e-cc738a41c1b8.png)
+
+VPN与代理的另外一个主要区别是应用程序是如何使用上代理去访问国外的服务器的。先来看不加代理的时候，应用程序是如何访问网络的。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176211035-907cc3ae-70eb-4a75-bf4f-789c84240e00.png)
+
+应用程序把IP包交给操作系统，操作系统会去决定把包用机器上的哪块网卡发出去。VPN的客户端对于操作系统来说就是一个虚拟出来的网卡。应用程序完全不用知道VPN客户端的存在，操作系统甚至也不需要区分VPN客户端与普通网卡的区别。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176211163-46fe4021-6f9f-4431-b088-35c0639cd6cd.png)
+
+VPN客户端在启动之后会把操作系统的缺省路由改成自己。这样所有的IP包都会经由这块虚拟的网卡发出去。这样VPN就能够再打包成加密的流量发出去（当然线路还是之前的线路），发回去的加密流量再解密拆包交还给操作系统。
+
+应用层的代理则不同。其流量走不走代理的线路并不是由操作系统使用路由表选择网卡来决定的，而是在应用程序里自己做的。也就是说，对于操作系统来说，使用代理的TCP连接和不使用代理的TCP连接并没有任何的不同。应用程序自己去选择是直接与目标服务器建立连接，还是与代理服务器建立TCP连接，然后由SOCKS代理服务器去建立第二个TCP连接，两个TCP连接的数据由代理服务器中转。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176211298-e37fde4f-6ae9-4043-9d65-3c018a17bbe2.png)
+
+绕道法的翻墙原理就是这些了，相对来说非常简单。其针对的都是GFW的分析那一步，通过加密使得GFW无法分析出流量的原文从而让GFW放行。但是GFW最近的升级表明，GFW虽然无法解密这些加密的流量，但是GFW可以结合流量与其他协议特征探测出这些流量是不是“翻墙”的，然后就直接暴力的切断。绕道法的下一步发展就是要从原理弄明白，GFW是如何分析出翻墙流量的，从而要么降低自身的流量特征避免上短名单被协议分析，或者通过混淆协议把自己伪装成其他的无害流量。
+
+# 穿墙原理
+DNS劫持观测
+我们要做的第一个实验是用python代码观测到DNS劫持的全过程。
+
+# 应用层观测
+dig是DNS的客户端，可以很方便地构造出我们想要的DNS请求。 
+
+* dig @8.8.8.8 twitter.com 。可以得到相应如下：
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176211565-4a0f9d10-7179-4198-9bc9-5477969b19f9.png)
+
+可以很清楚地看到我们得到的错误答案59.24.3.173。
+
+抓包观测
+使用iptables我们可以让特定的IP包经过应用层的代码，从而使得我们用python观测DNS查询过程提供了可能。代码如下:
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176211742-d03d5049-c74c-4148-b82b-501eb2481abf.png)
+
+执行此脚本，再使用dig @8.8.8.8 twitter.com应该可以看到package past through me。这就说明DNS的请求和答案都经过了python代码了。
+
+上一步主要是验证NetfilterQueue是不是工作正常。这一步则要靠dpkt的了。代码如下：
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176211944-ab2e9894-5ed2-460b-8ff8-8eeb7e629703.png)
+执行此脚本，再使用dig @8.8.8.8 twitter.com应该可以看到类似如下的输出：
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176212090-da1add8e-2444-4e0b-a8ec-20f86968fe49.png)
+
+可以看到我们发出去了一个包，收到了两个包。其中第一个收到的包是GFW发回来的错误答案，第二个包才是正确的答案。但是由于dig只取第一个返回的答案，所以我们实际看到的解析结果是错误的。
+
+观测劫持发生的位置
+利用IP包的TTL特性，我们可以把TTL值从1开始递增，直到我们收到错误的应答为止。结合TTL EXECEEDED ICMP返回的IP地址，就可以知道DNS请求是在第几跳的路由器分光给GFW的。代码如下:
+代码如下:
+
+**from netfilterqueue import NetfilterQueue 
+import subprocess 
+import signal 
+import dpkt 
+import traceback 
+import socket 
+import sys     
+ 
+DNS_IP = '8.8.8.8'     
+ 
+# source http://zh.wikipedia.org/wiki/%E5%9F%9F%E5%90%8D%E6%9C%8D%E5%8A%A1%E5%99%A8%E7%BC%93%E5%AD%98%E6%B1%A1%E6%9F%93 
+WRONG_ANSWERS = { 
+   '4.36.66.178', 
+   '8.7.198.45', 
+   '37.61.54.158', 
+   '46.82.174.68', 
+   '59.24.3.173', 
+   '64.33.88.161', 
+   '64.33.99.47', 
+   '64.66.163.251', 
+   '65.104.202.252', 
+   '65.160.219.113', 
+   '66.45.252.237', 
+   '72.14.205.99', 
+   '72.14.205.104', 
+   '78.16.49.15', 
+   '93.46.8.89', 
+   '128.121.126.139', 
+   '159.106.121.75', 
+   '169.132.13.103', 
+   '192.67.198.6', 
+   '202.106.1.2', 
+   '202.181.7.85', 
+   '203.161.230.171', 
+   '207.12.88.98', 
+   '208.56.31.43', 
+   '209.36.73.33', 
+   '209.145.54.50', 
+   '209.220.30.174', 
+   '211.94.66.147', 
+   '213.169.251.35', 
+   '216.221.188.182', 
+   '216.234.179.13' 
+}     
+ 
+current_ttl = 1     
+ 
+def locate_dns_hijacking(nfqueue_element): 
+   global current_ttl 
+   try: 
+       ip_packet = dpkt.ip.IP(nfqueue_element.get_payload()) 
+       if dpkt.ip.IP_PROTO_ICMP == ip_packet['p']: 
+           print(socket.inet_ntoa(ip_packet.src)) 
+       elif dpkt.ip.IP_PROTO_UDP == ip_packet['p']: 
+           if DNS_IP == socket.inet_ntoa(ip_packet.dst): 
+               ip_packet.ttl = current_ttl 
+               current_ttl += 1 
+               ip_packet.sum = 0 
+               nfqueue_element.set_payload(str(ip_packet)) 
+           else: 
+               if contains_wrong_answer(dpkt.dns.DNS(ip_packet.udp.data)): 
+                   sys.stdout.write('* ') 
+                   sys.stdout.flush() 
+                   nfqueue_element.drop() 
+                   return 
+               else: 
+                   print('END') 
+       nfqueue_element.accept() 
+   except: 
+       traceback.print_exc() 
+       nfqueue_element.accept()     
+ 
+def contains_wrong_answer(dns_packet): 
+   for answer in dns_packet.an: 
+       if socket.inet_ntoa(answer['rdata']) in WRONG_ANSWERS: 
+           return True 
+   return False     
+ 
+nfqueue = NetfilterQueue() 
+nfqueue.bind(0, locate_dns_hijacking)     
+ 
+def clean_up(*args): 
+   subprocess.call('iptables -D OUTPUT -p udp --dst %s -j QUEUE' % DNS_IP, shell=True) 
+   subprocess.call('iptables -D INPUT -p udp --src %s -j QUEUE' % DNS_IP, shell=True) 
+   subprocess.call('iptables -D INPUT -p icmp -m icmp --icmp-type 11 -j QUEUE', shell=True)     
+ 
+signal.signal(signal.SIGINT, clean_up)     
+ 
+try: 
+   subprocess.call('iptables -I INPUT -p icmp -m icmp --icmp-type 11 -j QUEUE', shell=True) 
+   subprocess.call('iptables -I INPUT -p udp --src %s -j QUEUE' % DNS_IP, shell=True) 
+   subprocess.call('iptables -I OUTPUT -p udp --dst %s -j QUEUE' % DNS_IP, shell=True) 
+   print('running..') 
+   nfqueue.run() 
+except KeyboardInterrupt: 
+   print('bye') 
+执行 dig +tries=30 +time=1 @8.8.8.8 twitter.com 可以得到类似下面的输出：
+
+.158.100.166 
+.158.11.150 
+* 219.158.97.30 
+* * 219.158.27.30 
+* 72.14.215.130 
+* 209.85.248.60 
+* 216.239.43.19 
+* * END 
+
+出现*号前面的那个IP就是挂了GFW的路由了。脚本只能执行一次，第二次需要重启。另外同一个DNS不能被同时查询，把8.8.8.8改成你没有在用的DNS。这个脚本的一个“副作用”就是dig返回的答案是正确的了，因为错误的答案被丢弃了。
+
+反向观测
+前面我们已经知道从国内请求国外的DNS服务器大体是怎么一个被劫持的过程了。接下来我们在国内搭建一个服务器，从国外往国内发请求，看看是不是可以观测到被劫持的现象。
+
+把路由器的WAN口的防火墙打开。配置本地的dnsmasq为使用非标准端口代理查询从而保证本地做dig查询的时候可以拿到正确的结果。然后在国外的服务器上执行dig @国内路由器ip twitter.com
+
+可以看到收到的答案是错误的。执行前面的路由跟踪代码，结果如下：
+
+.160.187.13 
+.248.76.73 
+.158.33.181 
+.158.29.129 
+.158.19.165 
+* 219.158.96.225 
+* * * 219.158.101.233 
+END 
+可以看到不但有DNS劫持，而且DNS劫持发生在非常靠近国内路由器的位置。这也证实了论文中提出的观测结果。GFW并没有严格地部署在出国境前第一跳的位置，而是更加靠前。并且是双向的，至少DNS劫持是双向经过实验证实了。
+
+反DNS劫持
+通过避免GFW重建请求反DNS劫持
+使用非标准端口
+这个实验就非常简单了。使用53之外的端口查询DNS，观测是否有错误答案被返回。
+
+使用的DNS服务器是OpenDNS，端口为5353端口。使用非标准端口的DNS服务器不多，并不是所有的DNS服务器都会提供非标准端口供查询。结果如下：
+
+; <<>> DiG 9.9.1-P3 <<>> @208.67.222.222 -p 5353 twitter.com 
+; (1 server found) 
+;; global options: +cmd 
+;; Got answer: 
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 5367 
+;; flags: qr rd ra; QUERY: 1, ANSWER: 3, AUTHORITY: 0, ADDITIONAL: 1     
+ 
+;; OPT PSEUDOSECTION: 
+; EDNS: version: 0, flags:; udp: 8192 
+;; QUESTION SECTION: 
+;twitter.com.                        IN        A     
+ 
+;; ANSWER SECTION: 
+twitter.com.                5        IN        A        199.59.150.39 
+twitter.com.                5        IN        A        199.59.148.82 
+twitter.com.                5        IN        A        199.59.148.10     
+ 
+;; Query time: 194 msec 
+;; SERVER: 208.67.222.222#5353(208.67.222.222) 
+;; WHEN: Mon Jan 14 11:47:46 2013 
+;; MSG SIZE  rcvd: 88 
+
+* 可见，非标准端口还是可以得到正确结果的。但是这种穿墙并不能被应用程序直接使用，因为几乎所有的应用程序都不支持使用非标准端口查询。有很多种办法把端口变成53端口能用:
+
+使用本地DNS服务器转发（dnsmasq，pdnsd）
+用NetfilterQueue改写IP包
+用iptables改写IP包： iptables -t nat -I OUTPUT --dst 208.67.222.222 -p udp --dport 53 -j DNAT --to-destination 208.67.222.222:5353
+
+使用TCP查询
+这个实验就更加简单了，也是一条命令：
+
+dig +tcp @8.8.8.8 twitter.com
+
+GFW在日常是不屏蔽TCP的DNS查询的，所以可以得到正确的结果。但是和非标准端口一样，几乎所有的应用程序都不支持使用TCP查询。已知的TCP转UDP方式是使用pdnsd或者unbound转。
+
+但是GFW现在不屏蔽TCP的DNS查询并不代表GFW不能这么干。做一个小实验：
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176212627-ac7b1e0f-d2b8-4d65-b07f-bcf0f5da5eea.png)
+可以看到GFW是能够知道你在查询什么的。与HTTP关键字过滤一样，一旦发现查询的内容不恰当，立马就发RST包过来切断连接。那么为什么GFW不审查所有的TCP的DNS查询呢？原因很简单，用TCP查询的绝对少数，尚不值得这么去干。而且就算你能查询到正确域名，GFW自认为还有HTTP关键字过滤和封IP等后着守着呢，犯不着在DNS上卡这么死。
+
+使用单向代理
+严格来说单向代理并不是穿墙，因为它仍然需要在国外有一个代理服务器。使用代理服务器把DNS查询发出去，但是DNS查询并不经由代理服务器而是直接发回客户端。这样的实现在目前有更好的反劫持的手段（比如非标准端口）的情况下并不是一个有实际意义的做法。但是对于观测GFW的封锁机制还是有帮助的。据报道在敏感时期，对DNS不仅仅是劫持，而是直接丢包。通过单向代理可以观测丢包是针对出境流量的还是入境流量的。
+
+客户端需要使用iptables把DNS请求转给NetfilterQueue，然后用python代码把DNS请求包装之后发给中转代理。对于应用程序来说，这个包装的过程是透明的，它仍然认为请求是直接发给DNS服务器的。
+
+** 客户端代码如下:
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176212918-3b80902b-a8fd-4d65-95ee-f3c3cf7c17fd.png)
+服务器端代码如下:
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176213075-27f1d515-2665-416a-b10b-9fc717204d5f.png)
+在路由器上运行的时候要把WAN的防火墙规则改为接受INPUT，否则进入的UDP包会因为没有对应的出去的UDP包而被过滤掉。这是单向代理的一个缺陷，需要在墙上开洞。把防火墙整个打开是一种开洞的极端方式。后面专门讨论单向代理的时候会有更多关于防火墙凿洞的讨论。
+
+第二个运行的条件是服务器所在的网络没有对IP SPROOFING做过滤。服务器实际上使用了和GFW发错误答案一样的技术，就是伪造SRC地址。通过把SRC地址填成客户端所在的IP地址，使得DNS查询的结果不需要经过代理服务器中装直接到达客户端。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176213258-1dabf240-49c0-4864-bbf1-721d4fa2e98f.png)
+通过丢弃错误答案反DNS劫持
+
+使用iptables过滤
+前两种方式都是针对GFW的重建这一步。因为GFW没有在日常的时候监听所有UDP端口以及监听TCP流量，所以非标准端口或者TCP的DNS查询可以被放行。选择性丢包则针对的是GFW的应对措施。既然GFW发错误的答案回来，只要我们不认它给的答案，等正确的答案来就是了。
+代码如下：
+mport sys 
+import subprocess     
+ 
+# source http://zh.wikipedia.org/wiki/%E5%9F%9F%E5%90%8D%E6%9C%8D%E5%8A%A1%E5%99%A8%E7%BC%93%E5%AD%98%E6%B1%A1%E6%9F%93 
+WRONG_ANSWERS = { 
+    '4.36.66.178', 
+    '8.7.198.45', 
+    '37.61.54.158', 
+    '46.82.174.68', 
+    '59.24.3.173', 
+    '64.33.88.161', 
+    '64.33.99.47', 
+    '64.66.163.251', 
+    '65.104.202.252', 
+    '65.160.219.113', 
+    '66.45.252.237', 
+    '72.14.205.99', 
+    '72.14.205.104', 
+    '78.16.49.15', 
+    '93.46.8.89', 
+    '128.121.126.139', 
+    '159.106.121.75', 
+    '169.132.13.103', 
+    '192.67.198.6', 
+    '202.106.1.2', 
+    '202.181.7.85', 
+    '203.161.230.171', 
+    '207.12.88.98', 
+    '208.56.31.43', 
+    '209.36.73.33', 
+    '209.145.54.50', 
+    '209.220.30.174', 
+    '211.94.66.147', 
+    '213.169.251.35', 
+    '216.221.188.182', 
+    '216.234.179.13' 
+}     
+ 
+rules = ['-p udp --sport 53 -m u32 --u32 "4 & 0x1FFF = 0 && 0 >> 22 & 0x3C @ 8 & 0x8000 = 0x8000 && 0 >> 22 & 0x3C @ 14 = 0" -j DROP'] 
+for wrong_answer in WRONG_ANSWERS: 
+    hex_ip = ' '.join(['%02x' % int(s) for s in wrong_answer.split('.')]) 
+    rules.append('-p udp --sport 53 -m string --algo bm --hex-string "|%s|" --from 60 --to 180  -j DROP' % hex_ip)     
+ 
+try: 
+    for rule in rules: 
+        print(rule) 
+        subprocess.call('iptables -I INPUT %s' % rule, shell=True) 
+    print('running..') 
+    sys.stdin.readline() 
+except KeyboardInterrupt: 
+    print('bye') 
+finally: 
+    for rule in reversed(rules): 
+        subprocess.call('iptables -D INPUT %s' % rule, shell=True) 
+本地有了这些iptables规则之后就可以丢弃掉GFW发回来的错误答案，从而得到正确的解析结果。这个脚本用到了两个iptables模块一个是u32一个是string。这两个内核模块不是所有的linux机器都有的。比如大部分的Android手机都没有这两个内核模块。所以上面的脚本适合内核模块很容易安装的场景，比如你的ubuntu pc。因为linux的内核模块与内核版本（每次编译基本都不同）是一一对应的，所以不同的linux机器是无法共享同样的内核模块的。所以基于内核模块的方案天然地具有安装困难的缺陷。
+
+使用nfqueue过滤
+对于没有办法自己安装或者编译内核模块的场景，比如最常见的Android手机，厂家不告诉你内核的具体版本以及编译参数，普通用户是没有办法重新编译linux内核的。对于这样的情况，iptables提供了nfqueue，我们可以把内核模块做的ip过滤的工作交给用户态（也就是普通的应用程序）来完成。
+
+CLEAN_DNS = '8.8.8.8'     
+ 
+RULES = [] 
+for iface in network_interface.list_data_network_interfaces(): 
+    # this rule make sure we always query from the "CLEAN" dns 
+    RULE_REDIRECT_TO_CLEAN_DNS = ( 
+        {'target': 'DNAT', 'iface_out': iface, 'extra': 'udp dpt:53 to:%s:53' % CLEAN_DNS}, 
+        ('nat', 'OUTPUT', '-o %s -p udp --dport 53 -j DNAT --to-destination %s:53' % (iface, CLEAN_DNS)) 
+    ) 
+    RULES.append(RULE_REDIRECT_TO_CLEAN_DNS) 
+    RULE_DROP_PACKET = ( 
+        {'target': 'NFQUEUE', 'iface_in': iface, 'extra': 'udp spt:53 NFQUEUE num 1'}, 
+        ('filter', 'INPUT', '-i %s -p udp --sport 53 -j NFQUEUE --queue-num 1' % iface) 
+    ) 
+    RULES.append(RULE_DROP_PACKET)     
+ 
+# source http://zh.wikipedia.org/wiki/%E5%9F%9F%E5%90%8D%E6%9C%8D%E5%8A%A1%E5%99%A8%E7%BC%93%E5%AD%98%E6%B1%A1%E6%9F%93 
+WRONG_ANSWERS = { 
+    '4.36.66.178', 
+    '8.7.198.45', 
+    '37.61.54.158', 
+    '46.82.174.68', 
+    '59.24.3.173', 
+    '64.33.88.161', 
+    '64.33.99.47', 
+    '64.66.163.251', 
+    '65.104.202.252', 
+    '65.160.219.113', 
+    '66.45.252.237', 
+    '72.14.205.99', 
+    '72.14.205.104', 
+    '78.16.49.15', 
+    '93.46.8.89', 
+    '128.121.126.139', 
+    '159.106.121.75', 
+    '169.132.13.103', 
+    '192.67.198.6', 
+    '202.106.1.2', 
+    '202.181.7.85', 
+    '203.161.230.171', 
+    '203.98.7.65', 
+    '207.12.88.98', 
+    '208.56.31.43', 
+    '209.36.73.33', 
+    '209.145.54.50', 
+    '209.220.30.174', 
+    '211.94.66.147', 
+    '213.169.251.35', 
+    '216.221.188.182', 
+    '216.234.179.13', 
+    '243.185.187.39' 
+}     
+ 
+def handle_nfqueue(): 
+    try: 
+        nfqueue = NetfilterQueue() 
+        nfqueue.bind(1, handle_packet) 
+        nfqueue.run() 
+    except: 
+        LOGGER.exception('stopped handling nfqueue') 
+        dns_service_status.error = traceback.format_exc()     
+ 
+def handle_packet(nfqueue_element): 
+    try: 
+        ip_packet = dpkt.ip.IP(nfqueue_element.get_payload()) 
+        dns_packet = dpkt.dns.DNS(ip_packet.udp.data) 
+        if contains_wrong_answer(dns_packet): 
+        # after the fake packet dropped, the real answer can be accepted by the client 
+            LOGGER.debug('drop fake dns packet: %s' % repr(dns_packet)) 
+            nfqueue_element.drop() 
+            return 
+        nfqueue_element.accept() 
+        dns_service_status.last_activity_at = time.time() 
+    except: 
+        LOGGER.exception('failed to handle packet') 
+        nfqueue_element.accept()     
+ 
+def contains_wrong_answer(dns_packet): 
+    if dpkt.dns.DNS_A not in [question.type for question in dns_packet.qd]: 
+        return False # not answer to A question, might be PTR 
+    for answer in dns_packet.an: 
+        if dpkt.dns.DNS_A == answer.type: 
+            resolved_ip = socket.inet_ntoa(answer['rdata']) 
+            if resolved_ip in WRONG_ANSWERS: 
+                return True # to find wrong answer 
+            else: 
+                LOGGER.info('dns resolve: %s => %s' % (dns_packet.qd[0].name, resolved_ip)) 
+                return False # if the blacklist is incomplete, we will think it is right answer 
+    return True # to find empty answer 
+其原理是一样的，过滤所有的DNS应答，如果发现是错误的答案就丢弃。因为是基于nfqueue的，所以只要linux内核支持nfqueue，而且iptables可以添加nfqueue的target，就可以使用以上方式来丢弃DNS错误答案。目前已经成功在主流的android手机上运行该程序，并获得正确的DNS解析结果。另外，上面的实现利用iptables的重定向能力，达到了更换本机dns服务器的目的。无论机器设置的dns服务器是什么，通过上面的iptables规则，统统给你重定向到干净的DNS（8.8.8.8）。
+
+自此DNS穿墙的讨论基本上就完成了。DNS劫持是所有GFW封锁手段中最薄弱的一环，有很多种方法都可以穿过。如果不想写代码，用非标准端口是最容易的部署方式。如果愿意部署代码，用nfqueue丢弃错误答案是最可靠通用的方式，不依赖于特定的服务器。
+
+封IP观测
+观测twitter.com
+首先使用dig获得twitter.com的ip地址：
+
+ 
+; <<>> DiG 9.9.1-P3 <<>> +tcp @8.8.8.8 twitter.com 
+; (1 server found) 
+;; global options: +cmd 
+;; Got answer: 
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 8015 
+;; flags: qr rd ra; QUERY: 1, ANSWER: 3, AUTHORITY: 0, ADDITIONAL: 1     
+ 
+;; OPT PSEUDOSECTION: 
+; EDNS: version: 0, flags:; udp: 512 
+;; QUESTION SECTION: 
+;twitter.com.                        IN        A     
+ 
+;; ANSWER SECTION: 
+twitter.com.                7        IN        A        199.59.149.230 
+twitter.com.                7        IN        A        199.59.150.39 
+twitter.com.                7        IN        A        199.59.150.7 
+根据前面的内容我们知道使用dns over tcp，大部分的域名解析都不会被干扰的。这里得到了三个ip地址。先来测试199.59.149.230
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176213553-e3c5ee9a-ae33-41f5-9181-ad09415544e0.png)
+
+根据经验，twitter.com享受了最高层次的GFW关怀，新的ip基本上最慢也是隔日被封的。不过通过这个traceroute可以看到219.158.4.126其实就是那个之前捣乱的服务器，包是在它手里被丢掉的（严格来说并不一定是219.158.4.126，因为ip包经过的路由对于不同的目标ip设置不同的端口都可能会不一样）。再来看199.59.150.7
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176213728-f7b79344-5b41-4407-81cf-a1d5827c3a78.png)
+
+这次同样是封IP，但是现象不同。通过抓包可以观察到是什么问题：
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176213885-b561fab2-8a36-4c01-bec9-ae7f96bbd3f0.png)
+原来219.158.4.198发回来了一个ICMP包，内容是地址不可到达（unreachable）。于是traceroute就在那里断掉了。把unreachable类型的ICMP包丢弃掉，会发现ip包仍然过不去
+
+* ![图片](https://user-images.githubusercontent.com/79394963/176214014-7dd33e16-2468-41e1-b1a0-5b3b46e10a0d.png)
+
+次就和被丢包了是一样的观测现象了。
+
+同时，可以看到我们仍然是收到了icmp地址不可到达的包的，只是被我们drop掉了。
+
+观测被封ip的反向流量
+之前的观测中，被封的ip是ip包的dst。如果我们从国外往国内发包，其src是被封的ip，那么ip包是否会被GFW过滤掉呢？登录到一台国外的vps上执行下面的python代码:
+
+![图片](https://user-images.githubusercontent.com/79394963/176214221-7e2352a2-2702-4561-8349-61896fca5726.png)
+
+路由器上执行抓包程序
+
+![图片](https://user-images.githubusercontent.com/79394963/176214313-64f104aa-16d0-4487-89b9-22c881855150.png)
+
+ip是src而不是dst并不会被GFW过滤。
+
+* 这一行为有两种可能：要么GFW认为封dst就可以了，不屑于再封src了。另外一种可能是GFW封twitter的IP用的是路由表扩散技术，而传统的路由表是基于dst做路由判断的（高级的路由器可以根据src甚至端口号做为路由的依据），所以dst路由表导致的路由黑洞并不会影响该ip为src的情况。我相信是后者，但是GFW在封个人翻墙主机上所表现的实力（对大量的ip做精确到端口的全国性丢包）让我们相信，GFW很容易把封锁变成双向的。不过说实话，在这个硬实力的背后，靠的更多的是CISCO下一代骨干网路由器的超强处理能力，而不是GFW自身。
+
+# 单向代理
+因为GFW对IP的封锁是针对上行流量的，所以使得单向代理就可以突破封锁。上行的IP包经过单向代理转发给目标服务器，下行的IP包直接由目标服务器发回给客户端。代码与DNS（UDP协议）的单向代理是一样的。因为单向代理利用的是IP协议，所以TCP与UDP都是一样的。除了单向代理，目前尚没有其他的办法穿过GFW访问被封的IP，只能使用传统的翻墙技术，代理或者VPN这些。
+
+稳态的破坏也就意味着环境的毁灭。一个理想的稳态就是网络处于“看起来”可以控制的状态，让GFW处于不断取得小型封锁成功的虚幻胜利感之中，网民个人各自掌握非中心化的翻墙方法。一个中心化的大众翻墙方法（最典型的例子就是设置hosts静态解析）必定无法避免被当局发现并被GFW封锁。下一代的翻墙方法应该是去中心化的（p2p）、小众的、多样化的、混合型的、动态更新的。
+
+# 感谢一下人士资料
+* https://gist.github.com/4524294
+* https://gist.github.com/4524299
+* https://gist.github.com/4524927
+* https://gist.github.com/4531012
+* https://gist.github.com/4530465
+
+                   专长的传授需要通过师傅带徒弟的方式完成，而无法通过学校教育完成。
+
 
 
