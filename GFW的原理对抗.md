@@ -47,9 +47,9 @@ Mongol is effectively a implementation of the research tool used by Xu etc all, 
 It is built using scapy[1] for some of the TCP header modification requirements
 
 
-[0]  http://pam2011.gatech.edu/papers/pam2011--Xu.pdf
+* [0]  http://pam2011.gatech.edu/papers/pam2011--Xu.pdf
 
-[1]  http://www.secdev.org/projects/scapy/
+* [1]  http://www.secdev.org/projects/scapy/
 
 GFW在拥有了这些IP包之后，要做一个艰难的决定，那就是到底要不要让你和服务器之间的通信继续下去。GFW不能太过于激进，毕竟全国性的不能访问国外的网站是违反GFW自身存在价值的。GFW就需要在理解了IP包背后代表的含义之后，再来决定是不是可以安全的阻断你和国外服务器之间的连接。这种理解就要建立了前面说的“重建”这一步的基础上。大概用图表达一下重建是在怎么一回事：
 
@@ -242,7 +242,9 @@ dig是DNS的客户端，可以很方便地构造出我们想要的DNS请求。
 利用IP包的TTL特性，我们可以把TTL值从1开始递增，直到我们收到错误的应答为止。结合TTL EXECEEDED ICMP返回的IP地址，就可以知道DNS请求是在第几跳的路由器分光给GFW的。代码如下:
 代码如下:
 
-**from netfilterqueue import NetfilterQueue 
+
+***
+from netfilterqueue import NetfilterQueue 
 import subprocess 
 import signal 
 import dpkt 
@@ -252,8 +254,9 @@ import sys
  
 DNS_IP = '8.8.8.8'     
  
-# source http://zh.wikipedia.org/wiki/%E5%9F%9F%E5%90%8D%E6%9C%8D%E5%8A%A1%E5%99%A8%E7%BC%93%E5%AD%98%E6%B1%A1%E6%9F%93 
-WRONG_ANSWERS = { 
+         source http://zh.wikipedia.org/wiki/%E5%9F%9F%E5%90%8D%E6%9C%8D%E5%8A%A1%E5%99%A8%E7%BC%93%E5%AD%98%E6%B1%A1%E6%9F%93WRONG_ANSWERS 
+
+{ 
    '4.36.66.178', 
    '8.7.198.45', 
    '37.61.54.158', 
@@ -347,7 +350,7 @@ except KeyboardInterrupt:
 * 72.14.215.130 
 * 209.85.248.60 
 * 216.239.43.19 
-* * END 
+* END 
 
 出现*号前面的那个IP就是挂了GFW的路由了。脚本只能执行一次，第二次需要重启。另外同一个DNS不能被同时查询，把8.8.8.8改成你没有在用的DNS。这个脚本的一个“副作用”就是dig返回的答案是正确的了，因为错误的答案被丢弃了。
 
