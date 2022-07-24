@@ -66,19 +66,18 @@ TUN模式
 * ![图片](https://user-images.githubusercontent.com/79394963/180632366-5d35e6f2-d462-4cd9-b018-251398f5eb8c.png)
 
 注意：下列代码中的空格缩进，一定要复制完整代码，不要删除代码前面的空格。
-
 mixin:
-   hosts:
-     'mtalk.google.com': 108.177.125.188
-     'services.googleapis.cn': 74.125.203.94
-     'raw.githubusercontent.com': 151.101.76.133
-   dns:
-     enable: true
-     default-nameserver:
-       - 223.5.5.5
-       - 1.0.0.1
-     ipv6: false
-     enhanced-mode: redir-host #fake-ip
+*    hosts:
+*      'mtalk.google.com': 108.177.125.188
+*      'services.googleapis.cn': 74.125.203.94
+*     'raw.githubusercontent.com': 151.101.76.133
+*   dns:
+*      enable: true
+*      default-nameserver:
+*        - 223.5.5.5
+ *       - 1.0.0.1
+*      ipv6: false
+*      enhanced-mode: redir-host #fake-ip
      nameserver:
        - https://dns.rubyfish.cn/dns-query
        - https://223.5.5.5/dns-query
@@ -87,9 +86,9 @@ mixin:
        - https://1.0.0.1/dns-query
        - https://public.dns.iij.jp/dns-query
        - https://dns.twnic.tw/dns-query
-     fallback-filter:
-       geoip: true
-       ipcidr:
+ *      fallback-filter:
+  *      geoip: true
+ *       ipcidr:
          - 240.0.0.0/4
          - 0.0.0.0/32
          - 127.0.0.1/32
@@ -102,12 +101,12 @@ mixin:
          - +.google.cn
          - +.googleapis.cn
          - +.gvt1.com
-   tun:
-     enable: true
-     stack: gvisor
-     dns-hijack:
-       - 198.18.0.2:53
-     macOS-auto-route: true
-     macOS-auto-detect-interface: true # 自动检测出口网卡
+  *  tun:
+  *    enable: true
+  *    stack: gvisor
+   *   dns-hijack:
+   *     - 198.18.0.2:53
+   *   macOS-auto-route: true
+   *   macOS-auto-detect-interface: true # 自动检测出口网卡
 
 
