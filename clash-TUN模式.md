@@ -58,3 +58,56 @@ module.exports.parse = async (
 当出现绿色的小地球就代表了成功，成功之后即可做一个底层的代理，可以ping通google哦。
 
 ![图片](https://user-images.githubusercontent.com/79394963/180632291-6a7557ca-690a-43e9-9c92-475527317771.png)
+
+TUN模式
+
+在常规(General)页面中找到服务模式(Service Mode)，点击后面的管理(Manage)。点击之后会弹出小窗口。
+
+* ![图片](https://user-images.githubusercontent.com/79394963/180632366-5d35e6f2-d462-4cd9-b018-251398f5eb8c.png)
+
+注意：下列代码中的空格缩进，一定要复制完整代码，不要删除代码前面的空格。
+
+mixin:
+   hosts:
+     'mtalk.google.com': 108.177.125.188
+     'services.googleapis.cn': 74.125.203.94
+     'raw.githubusercontent.com': 151.101.76.133
+   dns:
+     enable: true
+     default-nameserver:
+       - 223.5.5.5
+       - 1.0.0.1
+     ipv6: false
+     enhanced-mode: redir-host #fake-ip
+     nameserver:
+       - https://dns.rubyfish.cn/dns-query
+       - https://223.5.5.5/dns-query
+       - https://dns.pub/dns-query
+     fallback:
+       - https://1.0.0.1/dns-query
+       - https://public.dns.iij.jp/dns-query
+       - https://dns.twnic.tw/dns-query
+     fallback-filter:
+       geoip: true
+       ipcidr:
+         - 240.0.0.0/4
+         - 0.0.0.0/32
+         - 127.0.0.1/32
+       domain:
+         - +.google.com
+         - +.facebook.com
+         - +.twitter.com
+         - +.youtube.com
+         - +.xn--ngstr-lra8j.com
+         - +.google.cn
+         - +.googleapis.cn
+         - +.gvt1.com
+   tun:
+     enable: true
+     stack: gvisor
+     dns-hijack:
+       - 198.18.0.2:53
+     macOS-auto-route: true
+     macOS-auto-detect-interface: true # 自动检测出口网卡
+
+
